@@ -155,6 +155,9 @@ Create a file called `.env` in the project root. **Never commit it.** It is alre
    - Event: `payment.captured`
    - Secret: the same value as `RAZORPAY_WEBHOOK_SECRET`
 5. **Keep it awake** (free Render plan only): set up a free job on [cron-job.org](https://cron-job.org) that calls `https://<your-site>/api/ping` every 10 minutes.
+   - Don't use a GitHub Actions schedule for this. GitHub delays scheduled runs (about 3 a day instead of every 10 minutes), so the site sleeps between runs and each run wakes it. Render limits wake-ups and then answers every visitor with `429 Too Many Requests` (`x-render-routing: hibernate-rate-limited`).
+   - Staying awake all month uses about 744 of the 750 free Render hours your workspace gets each month. With a second free service running, the hours run out and Render suspends both until the next month.
+   - To check the site by hand, run the **Check site is up** workflow in the Actions tab.
 
 ### Going live with real payments
 1. Complete Razorpay account activation (KYC). Add your website link and the Terms, Privacy and Refund pages.

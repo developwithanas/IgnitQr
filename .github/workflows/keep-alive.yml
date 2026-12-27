@@ -1,11 +1,18 @@
-# Pings the live site every 10 minutes so the free Render server does not sleep.
-# Set the site link once: GitHub repo -> Settings -> Secrets and variables ->
-# Actions -> Variables -> New variable: SITE_URL = https://your-site.onrender.com
-name: Keep site awake
+# Manual health check for the live site: Actions tab -> "Check site is up" -> Run workflow.
+# Site link: GitHub repo -> Settings -> Secrets and variables -> Actions -> Variables:
+# SITE_URL = https://your-site.onrender.com
+#
+# This job no longer runs on a schedule. It could not keep the free Render server awake:
+# GitHub delays scheduled runs, so the "every 10 minutes" schedule actually ran only
+# about 3 times a day. The server fell asleep between runs, so each run woke it from
+# sleep. Render limits how often a sleeping free service can be woken. Over the limit,
+# Render answers every visitor with 429 Too Many Requests and the header
+# "x-render-routing: hibernate-rate-limited".
+# To keep the site awake, use a pinger that really calls /api/ping every 10 minutes
+# (see "Keep it awake" in the README) or a paid Render instance, which never sleeps.
+name: Check site is up
 
 on:
-  schedule:
-    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 jobs:
@@ -13,9 +20,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Ping /api/ping
+      - name: Call /api/ping
         env:
           SITE_URL: ${{ vars.SITE_URL || 'https://ignitqr-kh3n.onrender.com' }}
         run: |
-          echo "Pinging $SITE_URL/api/ping"
-          curl --fail --silent --show-error --max-time 90 --retry 2 --retry-delay 10 "$SITE_URL/api/ping"
+          url="${SITE_URL%/}/api/ping"
+          echo "Calling $url (a sleeping server takes about a minute to start)"
+          # No --retry: each retry is one more wake-up for Render to count.
+          if ! status=$(curl --silent --show-error --max-time 90 \
+              --dump-header headers.txt --output body.txt --write-out '%{http_code}' "$url"); then
+            echo "::error title=Site unreachable::No answer from $url within 90 seconds."
+            exit 1
+          fi
+          routing=$(grep -i '^x-render-routing:' headers.txt | cut -d: -f2- | tr -d ' \r' || true)
+          challenge=$(grep -i '^cf-mitigated:' headers.txt | cut -d: -f2- | tr -d ' \r' || true)
+
+          if [ "$status" = "200" ]; then
+            echo "Site is up: $(cat body.txt)"
+          elif [ -n "$challenge" ]; then
+            echo "::warning title=Blocked by Cloudflare, not by the site::Cloudflare, in front of Render, sent a bot check ($challenge) to this runner with HTTP $status. This says nothing about whether the site is up. Open the site in a browser to check."
+          elif [ "$status" = "429" ] && [ -n "$routing" ]; then
+            echo "::error title=Render refused to start the site::HTTP 429 from Render itself (x-render-routing: $routing), not from the app. Render has stopped waking the free service because it was woken too often. Every visitor gets 429 until Render lifts the limit. Check the service in the Render dashboard; a paid instance never sleeps."
+            exit 1
+          else
+            echo "::error title=Site answered HTTP $status::$(head -c 300 body.txt)"
+            exit 1
+          fi
